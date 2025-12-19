@@ -20,6 +20,33 @@ node scripts/snapshot.mjs
 node scripts/extract.mjs
 ```
 
+## Clone another site (TUI)
+
+1. Install Python deps:
+   ```bash
+   python3 -m pip install -r requirements.txt
+   ```
+2. Run the TUI:
+   ```bash
+   python3 clone_tui.py
+   ```
+
+The TUI captures a rendered snapshot with Playwright, extracts the DOM, rewrites
+Next.js image URLs to direct assets, and writes `index.html` + `styles.css` into
+your chosen output directory.
+
+If a site shows a blank screen due to CAPTCHA or consent gates, use the
+interactive mode when prompted so you can complete the challenge in a visible
+browser window, then press Enter to capture.
+
+If a site uses bundled assets (e.g. Astro with `/_astro/...`), enable “Capture
+assets” so JS/CSS/fonts/images are saved locally and referenced from the clone.
+
+If you have not installed Playwright browsers yet:
+```bash
+npx playwright install chromium
+```
+
 ## Notes
 
 - The page uses the captured DOM and compiled CSS from the live site.

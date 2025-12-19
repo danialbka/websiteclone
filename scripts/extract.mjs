@@ -1,24 +1,152 @@
 import { chromium } from "playwright";
-import { writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
-const url = "https://cluely.com/";
-const outDir = path.join(process.cwd(), "snapshots", "cluely");
+const args = process.argv.slice(2);
+const getArg = (name, fallback) => {
+  const idx = args.indexOf(name);
+  if (idx === -1 || idx + 1 >= args.length) {
+    return fallback;
+  }
+  return args[idx + 1];
+};
 
-const browser = await chromium.launch();
+const url = getArg("--url", "https://cluely.com/");
+const outDir = getArg(
+  "--out",
+  path.join(process.cwd(), "snapshots", "cluely")
+);
+const waitUntil = getArg("--wait", "networkidle");
+const timeoutMs = Number(getArg("--timeout", "30000"));
+const headed = args.includes("--headed");
+const pause = args.includes("--pause");
+const includeCss = args.includes("--include-css");
+const captureAssets = args.includes("--capture-assets");
+
+const browser = await chromium.launch({ headless: !headed });
 const page = await browser.newPage({
   viewport: { width: 1440, height: 900 },
 });
 
-await page.goto(url, { waitUntil: "networkidle" });
+const assetMap = new Map();
+const assetRoot = path.join(outDir, "assets");
+
+const ensureDir = async (dir) => {
+  await mkdir(dir, { recursive: true });
+};
+
+const guessExt = (contentType) => {
+  if (!contentType) {
+    return "";
+  }
+  if (contentType.includes("text/css")) {
+    return ".css";
+  }
+  if (contentType.includes("javascript")) {
+    return ".js";
+  }
+  if (contentType.includes("image/png")) {
+    return ".png";
+  }
+  if (contentType.includes("image/jpeg")) {
+    return ".jpg";
+  }
+  if (contentType.includes("image/webp")) {
+    return ".webp";
+  }
+  if (contentType.includes("image/svg+xml")) {
+    return ".svg";
+  }
+  if (contentType.includes("font/woff2")) {
+    return ".woff2";
+  }
+  if (contentType.includes("font/woff")) {
+    return ".woff";
+  }
+  if (contentType.includes("audio/mpeg")) {
+    return ".mp3";
+  }
+  if (contentType.includes("video/mp4")) {
+    return ".mp4";
+  }
+  return "";
+};
+
+const urlToLocalPath = (url, contentType) => {
+  const parsed = new URL(url);
+  const host = parsed.host.replace(/[:]/g, "_");
+  let pathname = parsed.pathname;
+  if (pathname.endsWith("/")) {
+    pathname += "index";
+  }
+  const hasExt = path.extname(pathname);
+  if (!hasExt) {
+    pathname += guessExt(contentType);
+  }
+  const hash =
+    parsed.search && parsed.search !== "?"
+      ? createHash("sha1").update(parsed.search).digest("hex").slice(0, 8)
+      : "";
+  const finalPath = hash ? `${pathname}.${hash}` : pathname;
+  const localPath = path.join("assets", host, finalPath.replace(/^\//, ""));
+  return localPath;
+};
+
+if (captureAssets) {
+  page.on("response", async (response) => {
+    try {
+      const url = response.url();
+      if (!url.startsWith("http")) {
+        return;
+      }
+      const headers = response.headers();
+      const contentType = headers["content-type"] || "";
+      if (
+        !contentType.includes("text/css") &&
+        !contentType.includes("javascript") &&
+        !contentType.includes("font/") &&
+        !contentType.includes("image/") &&
+        !contentType.includes("audio/") &&
+        !contentType.includes("video/")
+      ) {
+        return;
+      }
+      const localPath = urlToLocalPath(url, contentType);
+      if (assetMap.has(url)) {
+        return;
+      }
+      assetMap.set(url, localPath);
+      const fullPath = path.join(outDir, localPath);
+      await ensureDir(path.dirname(fullPath));
+      const body = await response.body();
+      await writeFile(fullPath, body);
+    } catch (err) {
+      console.warn("asset capture failed:", err.message);
+    }
+  });
+}
+
+try {
+  await page.goto(url, { waitUntil, timeout: timeoutMs });
+} catch (err) {
+  if (waitUntil !== "domcontentloaded") {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+  } else {
+    throw err;
+  }
+}
 await page.waitForTimeout(2000);
 
-const extracted = await page.evaluate(() => {
-  const root = document.querySelector("body > div[vaul-drawer-wrapper]");
-  if (!root) {
-    return null;
-  }
+if (pause) {
+  console.log("Press Enter to capture...");
+  await new Promise((resolve) => process.stdin.once("data", resolve));
+}
 
+const extracted = await page.evaluate(() => {
+  const wrapper = document.querySelector("body > div[vaul-drawer-wrapper]");
+  const root = wrapper || document.body;
+  const isBody = root === document.body;
   const clone = root.cloneNode(true);
 
   clone.querySelectorAll("script, noscript, iframe").forEach((node) => {
@@ -57,17 +185,45 @@ const extracted = await page.evaluate(() => {
   return {
     htmlClass: document.documentElement.getAttribute("class") || "",
     bodyClass: document.body.getAttribute("class") || "",
-    html: clone.outerHTML,
+    html: isBody ? clone.innerHTML : clone.outerHTML,
   };
 });
 
-await browser.close();
+let styles = "";
+let pageHtml = "";
 
-if (!extracted) {
-  throw new Error("Could not find main content wrapper.");
+if (includeCss) {
+  const html = await page.content();
+  const cssLinks = await page.$$eval('link[rel="stylesheet"]', (links) =>
+    links.map((link) => link.href)
+  );
+  const inlineStyles = await page.$$eval("style", (styles) =>
+    styles.map((style) => style.textContent || "")
+  );
+  const cssContents = [];
+  for (const href of cssLinks) {
+    const res = await fetch(href);
+    cssContents.push(await res.text());
+  }
+  cssContents.push(...inlineStyles);
+  styles = cssContents.join("\n\n");
+  pageHtml = html;
 }
 
+await browser.close();
+
 await writeFile(path.join(outDir, "content.html"), extracted.html);
+if (includeCss) {
+  await writeFile(path.join(outDir, "styles.css"), styles);
+  await writeFile(path.join(outDir, "page.html"), pageHtml);
+}
+
+if (captureAssets) {
+  await writeFile(
+    path.join(outDir, "asset-map.json"),
+    JSON.stringify(Object.fromEntries(assetMap), null, 2)
+  );
+}
 await writeFile(
   path.join(outDir, "meta.json"),
   JSON.stringify(
