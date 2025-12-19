@@ -42,6 +42,9 @@ browser window, then press Enter to capture.
 If a site uses bundled assets (e.g. Astro with `/_astro/...`), enable “Capture
 assets” so JS/CSS/fonts/images are saved locally and referenced from the clone.
 
+Asset capture also mirrors JSON endpoints and rewrites `fetch`/XHR calls to use
+the captured responses when available.
+
 If you have not installed Playwright browsers yet:
 ```bash
 npx playwright install chromium

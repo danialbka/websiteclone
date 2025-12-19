@@ -23,6 +23,7 @@ const headed = args.includes("--headed");
 const pause = args.includes("--pause");
 const includeCss = args.includes("--include-css");
 const captureAssets = args.includes("--capture-assets");
+const maxAssetBytes = Number(getArg("--max-asset-bytes", "8388608"));
 
 const browser = await chromium.launch({ headless: !headed });
 const page = await browser.newPage({
@@ -102,14 +103,22 @@ if (captureAssets) {
       }
       const headers = response.headers();
       const contentType = headers["content-type"] || "";
-      if (
-        !contentType.includes("text/css") &&
-        !contentType.includes("javascript") &&
-        !contentType.includes("font/") &&
-        !contentType.includes("image/") &&
-        !contentType.includes("audio/") &&
-        !contentType.includes("video/")
-      ) {
+      const isAllowed =
+        contentType.includes("text/css") ||
+        contentType.includes("javascript") ||
+        contentType.includes("font/") ||
+        contentType.includes("image/") ||
+        contentType.includes("audio/") ||
+        contentType.includes("video/") ||
+        contentType.includes("application/json") ||
+        contentType.includes("application/manifest+json") ||
+        contentType.includes("application/ld+json") ||
+        contentType.includes("text/plain");
+      if (!isAllowed) {
+        return;
+      }
+      const lengthHeader = headers["content-length"];
+      if (lengthHeader && Number(lengthHeader) > maxAssetBytes) {
         return;
       }
       const localPath = urlToLocalPath(url, contentType);
@@ -120,6 +129,9 @@ if (captureAssets) {
       const fullPath = path.join(outDir, localPath);
       await ensureDir(path.dirname(fullPath));
       const body = await response.body();
+      if (body.length > maxAssetBytes) {
+        return;
+      }
       await writeFile(fullPath, body);
     } catch (err) {
       console.warn("asset capture failed:", err.message);

@@ -137,6 +137,14 @@ def build_clone(
         content = content.replace(original, local_path)
         styles = styles.replace(original, local_path)
 
+    if asset_map:
+        asset_map_out = out_dir / "assets" / "asset-map.json"
+        asset_map_out.parent.mkdir(parents=True, exist_ok=True)
+        asset_map_out.write_text(
+            __import__("json").dumps(asset_map, indent=2),
+            encoding="utf-8",
+        )
+
     out_dir.mkdir(parents=True, exist_ok=True)
 
     extra_class = " clone-force-visible" if force_visible else ""
@@ -173,6 +181,45 @@ def build_clone(
           { once: true }
         );
       });
+    </script>
+"""
+    if asset_map:
+        index_html += """
+    <script>
+      const assetMapPromise = fetch("assets/asset-map.json")
+        .then((res) => res.json())
+        .catch(() => ({}));
+
+      const resolveAsset = (input) =>
+        assetMapPromise.then((map) => {
+          try {
+            const absolute = new URL(input, window.location.origin).toString();
+            return map[absolute] || input;
+          } catch {
+            return input;
+          }
+        });
+
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof Request ? input.url : input;
+        const resolved = await resolveAsset(url);
+        if (resolved === url) {
+          return originalFetch(input, init);
+        }
+        if (typeof input === "string") {
+          return originalFetch(resolved, init);
+        }
+        return originalFetch(new Request(resolved, input), init);
+      };
+
+      const originalOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        resolveAsset(url).then((resolved) => {
+          originalOpen.call(this, method, resolved, ...rest);
+        });
+      };
     </script>
 """
 
